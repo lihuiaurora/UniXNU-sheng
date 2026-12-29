@@ -216,10 +216,20 @@ jobs:
           done
           "$LLVM_PREFIX/bin/llvm-objcopy" --version
           driver_bin=/usr/local/opt/llvm/bin
-          if [[ ! -x "$driver_bin/llvm-objcopy" ]]; then
-            mkdir -p "$driver_bin"
-            ln -s "$LLVM_PREFIX/bin/llvm-objcopy" "$driver_bin/llvm-objcopy"
+          if [[ ! -d "$driver_bin" ]]; then
+            mkdir -p /usr/local/opt/llvm
+            ln -s "$LLVM_PREFIX/bin" "$driver_bin"
+          elif [[ ! "$driver_bin" -ef "$LLVM_PREFIX/bin" ]]; then
+            for tool in "$LLVM_PREFIX"/bin/llvm-* "$LLVM_PREFIX"/bin/clang* "$LLD_PREFIX"/bin/*lld*; do
+              [[ -f "$tool" && -x "$tool" ]] || continue
+              target="$driver_bin/${tool##*/}"
+              [[ -e "$target" ]] || ln -s "$tool" "$target"
+            done
           fi
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy llvm-ar llvm-strip; do
+            test -x "$driver_bin/$name" || { echo "Missing $driver_bin/$name"; exit 1; }
+          done
+          "$driver_bin/llvm-nm" --version
           "$driver_bin/llvm-objcopy" --version
           mkdir -p "$RUNNER_TEMP/metal-tools"
           ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$RUNNER_TEMP/metal-tools/llvm-objcopy"
