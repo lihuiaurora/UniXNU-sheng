@@ -197,11 +197,32 @@ jobs:
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
-      - name: Install build tools
+      - name: Install build tools with prebuilt LLVM
+        timeout-minutes: 75
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          LLVM_PREFIX=/usr/local/opt/llvm
+          LLD_PREFIX=/usr/local/opt/lld
+          if [[ ! -x "$LLVM_PREFIX/bin/llvm-objcopy" || ! -x "$LLD_PREFIX/bin/lld-link" ]]; then
+            curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-64/latest |
+              tar -xj -C "$RUNNER_TEMP" bin/micromamba
+            LLVM_PREFIX="$RUNNER_TEMP/llvm"
+            LLD_PREFIX="$LLVM_PREFIX"
+            "$RUNNER_TEMP/bin/micromamba" create -y -p "$LLVM_PREFIX" -c conda-forge llvm-tools=20 clang=20 lld=20
+          fi
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            test -x "$LLVM_PREFIX/bin/$name" || { echo "Missing $name"; exit 1; }
+          done
+          "$LLVM_PREFIX/bin/llvm-objcopy" --version
+          "$LLD_PREFIX/bin/lld-link" --version
+          for package in dtc cmake mtools ninja bison pkgconf unifdef openssl@3 zstd glslang; do
+            if ! brew list --versions "$package" >/dev/null 2>&1; then
+              brew install "$package"
+            fi
+          done
+          command -v rustup || brew install rustup
+          command -v ipsw || brew install blacktop/tap/ipsw
           BISON_PREFIX=$(brew --prefix bison)
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
@@ -359,5 +380,6 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
             ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+
 
 
