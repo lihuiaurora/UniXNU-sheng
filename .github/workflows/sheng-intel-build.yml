@@ -215,6 +215,10 @@ jobs:
             test -x "$LLVM_PREFIX/bin/$name" || { echo "Missing $name"; exit 1; }
           done
           "$LLVM_PREFIX/bin/llvm-objcopy" --version
+          mkdir -p "$RUNNER_TEMP/metal-tools"
+          ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$RUNNER_TEMP/metal-tools/llvm-objcopy"
+          echo "$RUNNER_TEMP/metal-tools" >> "$GITHUB_PATH"
+          echo "LLVM_OBJCOPY=$LLVM_PREFIX/bin/llvm-objcopy" >> "$GITHUB_ENV"
           "$LLD_PREFIX/bin/lld-link" --version
           for package in dtc cmake mtools ninja bison pkgconf unifdef openssl@3 zstd glslang; do
             if ! brew list --versions "$package" >/dev/null 2>&1; then
@@ -252,6 +256,12 @@ jobs:
           fi
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
+
+      - name: Verify NativeMetal tools and Apple Clang
+        run: |
+          command -v llvm-objcopy
+          llvm-objcopy --version
+          clang --version | grep 'Apple clang'
 
       - name: Identify kernel SDK cache
         id: kernel-sdk
