@@ -215,6 +215,12 @@ jobs:
             test -x "$LLVM_PREFIX/bin/$name" || { echo "Missing $name"; exit 1; }
           done
           "$LLVM_PREFIX/bin/llvm-objcopy" --version
+          driver_bin=/usr/local/opt/llvm/bin
+          if [[ ! -x "$driver_bin/llvm-objcopy" ]]; then
+            mkdir -p "$driver_bin"
+            ln -s "$LLVM_PREFIX/bin/llvm-objcopy" "$driver_bin/llvm-objcopy"
+          fi
+          "$driver_bin/llvm-objcopy" --version
           mkdir -p "$RUNNER_TEMP/metal-tools"
           ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$RUNNER_TEMP/metal-tools/llvm-objcopy"
           echo "$RUNNER_TEMP/metal-tools" >> "$GITHUB_PATH"
