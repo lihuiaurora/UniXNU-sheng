@@ -165,6 +165,26 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Reject unrelated build options
+        if: inputs.root_storage || inputs.core_ref != '' || inputs.nativemetal_ref != '' || inputs.page_size != '16k' || inputs.ram != '16gb'
+        run: exit 1
+
+      - name: Select only unixnu for the experimental kernel
+        run: |
+          set -eu
+          test "$(git -C device rev-parse HEAD)" = 4cc1f37b9bced1ab70f0079b0ad212f45c7523c2
+          test "$(git -C device/drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("device/drivers/ShengUfs/RootLayout.h")
+          s = p.read_text()
+          for old,new in [('wanted[] = "userdata";','wanted[] = "unixnu";'),('no userdata partition','no unixnu partition [sheng-exp1]')]:
+              if s.count(old) != 1: raise SystemExit("Unexpected driver source")
+              s=s.replace(old,new)
+          p.write_text(s)
+          PY
+          git -C device/drivers/ShengUfs diff -- RootLayout.h
+
       - name: Select Xcode
         run: |
           XCODE_DEV=""
@@ -204,7 +224,14 @@ jobs:
           export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           LLVM_PREFIX=/usr/local/opt/llvm
           LLD_PREFIX=/usr/local/opt/lld
-          if [[ ! -x "$LLVM_PREFIX/bin/llvm-objcopy" || ! -x "$LLD_PREFIX/bin/lld-link" ]]; then
+          need_bundle=0
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy llvm-ar llvm-strip llvm-objdump llvm-readelf; do
+            [[ -x "$LLVM_PREFIX/bin/$name" ]] || need_bundle=1
+          done
+          for name in ld.lld lld-link; do
+            [[ -x "$LLD_PREFIX/bin/$name" ]] || need_bundle=1
+          done
+          if [[ "$need_bundle" == 1 ]]; then
             curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-64/latest |
               tar -xj -C "$RUNNER_TEMP" bin/micromamba
             LLVM_PREFIX="$RUNNER_TEMP/llvm"
@@ -217,17 +244,19 @@ jobs:
           "$LLVM_PREFIX/bin/llvm-objcopy" --version
           driver_bin=/usr/local/opt/llvm/bin
           mkdir -p "$driver_bin"
-          for tool in llvm-objcopy llvm-nm; do
-            if [[ ! -x "$driver_bin/$tool" ]]; then
-              ln -s "$LLVM_PREFIX/bin/$tool" "$driver_bin/$tool"
+          tools="$RUNNER_TEMP/metal-tools"
+          mkdir -p "$tools"
+          for src in "$LLVM_PREFIX"/bin/llvm-* "$LLVM_PREFIX"/bin/clang "$LLD_PREFIX"/bin/*lld*; do
+            [[ -f "$src" && -x "$src" ]] || continue
+            name="$(basename "$src")"
+            if [[ ! -e "$driver_bin/$name" ]]; then
+              ln -s "$src" "$driver_bin/$name"
             fi
-            "$driver_bin/$tool" --version
+            case "$name" in
+              llvm-*|ld.lld|ld64.lld|lld-link|lld|wasm-ld) ln -sf "$src" "$tools/$name" ;;
+            esac
           done
-          printf 'int sheng_nm_probe(void) { return 0; }\n' | xcrun clang -target arm64e-apple-ios17.0 -x c -c - -o "$RUNNER_TEMP/nm-probe.o"
-          "$driver_bin/llvm-nm" -g --defined-only "$RUNNER_TEMP/nm-probe.o" | grep -F sheng_nm_probe
-          mkdir -p "$RUNNER_TEMP/metal-tools"
-          ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$RUNNER_TEMP/metal-tools/llvm-objcopy"
-          echo "$RUNNER_TEMP/metal-tools" >> "$GITHUB_PATH"
+          echo "$tools" >> "$GITHUB_PATH"
           echo "LLVM_OBJCOPY=$LLVM_PREFIX/bin/llvm-objcopy" >> "$GITHUB_ENV"
           "$LLD_PREFIX/bin/lld-link" --version
           for package in dtc cmake mtools ninja bison pkgconf unifdef openssl@3 zstd glslang; do
@@ -267,10 +296,38 @@ jobs:
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
-      - name: Verify NativeMetal tools and Apple Clang
+      - name: Verify driver paths and exercise the payload linker
         run: |
-          command -v llvm-objcopy
-          llvm-objcopy --version
+          set -euo pipefail
+          missing=0
+          for name in llvm-objcopy llvm-nm llvm-ar llvm-strip llvm-readelf llvm-objdump llvm-rc llvm-lib ld.lld lld-link; do
+            command -v "$name" || { echo "::error::Missing on PATH $name"; missing=1; }
+            test -x "/usr/local/opt/llvm/bin/$name" || { echo "::error::Missing driver path $name"; missing=1; }
+          done
+          test "$missing" = 0
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do
+            test -x "$CLANG_BIN$name"
+          done
+          python3 - <<'PY'
+          import shutil, subprocess, tempfile
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as tmp:
+              def run(*args):
+                  return subprocess.check_output(args, cwd=tmp)
+              nm = '/usr/local/opt/llvm/bin/llvm-nm'
+              Path(tmp,'probe.c').write_text('int sheng_nm_probe(void) { return 0; }')
+              run('xcrun','clang','-target','arm64e-apple-ios17.0','-c','probe.c','-o','probe.o')
+              if b'sheng_nm_probe' not in run(nm,'-g','--defined-only','probe.o'):
+                  raise SystemExit('Mach-O symbol test failed')
+              Path(tmp,'probe.s').write_text('.text\n.global _start\n_start:\n  ret\n')
+              run('xcrun','clang','-target','aarch64-none-elf','-c','probe.s','-o','elf.o')
+              print('Linker:',shutil.which('ld.lld'))
+              run('ld.lld','-m','aarch64elf','-Ttext=0x10000','-e','_start','elf.o','-o','probe.elf')
+              run('llvm-objcopy','-O','binary','--only-section=.text','probe.elf','probe.bin')
+              if Path(tmp,'probe.bin').read_bytes() != bytes.fromhex('c0035fd6'):
+                  raise SystemExit('ARM64 payload test failed')
+              print('PASS: Wi-Fi symbol lookup and ARM64 payload link and extraction')
+          PY
           clang --version | grep 'Apple clang'
 
       - name: Identify kernel SDK cache
@@ -316,26 +373,6 @@ jobs:
           else
             python3 ../device/scripts/prepare-macos-install.py --reuse-policies
           fi
-
-      - name: Reject unrelated build options
-        if: inputs.root_storage || inputs.core_ref != '' || inputs.nativemetal_ref != '' || inputs.page_size != '16k' || inputs.ram != '16gb'
-        run: exit 1
-
-      - name: Select only unixnu for the experimental kernel
-        run: |
-          set -eu
-          test "$(git -C device rev-parse HEAD)" = 4cc1f37b9bced1ab70f0079b0ad212f45c7523c2
-          test "$(git -C device/drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("device/drivers/ShengUfs/RootLayout.h")
-          s = p.read_text()
-          for old,new in [('wanted[] = "userdata";','wanted[] = "unixnu";'),('no userdata partition','no unixnu partition [sheng-exp1]')]:
-              if s.count(old) != 1: raise SystemExit("Unexpected driver source")
-              s=s.replace(old,new)
-          p.write_text(s)
-          PY
-          git -C device/drivers/ShengUfs diff -- RootLayout.h
 
       - name: Build images
         id: build-images
@@ -405,7 +442,7 @@ jobs:
           retention-days: 1
 
       - name: Save build inputs
-        if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && (steps.build-images.outcome == 'success' || steps.build-images.outcome == 'failure') && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           key: sheng-unixnu-exp1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
@@ -418,7 +455,7 @@ jobs:
             device/.cache/firmware
 
       - name: Save kernel compile records
-        if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && (steps.build-images.outcome == 'success' || steps.build-images.outcome == 'failure') && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           key: unixnu-exp1-${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
