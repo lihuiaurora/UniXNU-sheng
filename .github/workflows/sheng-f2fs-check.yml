@@ -1,0 +1,39 @@
+name: sheng F2FS ARM64 check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts/dual_sys
+      - name: Compile and inspect without executing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir result
+          git rev-parse HEAD | tee result/upstream.txt
+          test -s scripts/dual_sys/f2fs-shrink.c
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror scripts/dual_sys/f2fs-shrink.c -o result/f2fs-shrink
+          cd result
+          file f2fs-shrink | tee inspection.txt
+          readelf -h -l -d f2fs-shrink >> inspection.txt
+          grep -q 'Machine:.*AArch64' inspection.txt
+          grep -q 'statically linked' inspection.txt
+          if grep -Eq 'INTERP|NEEDED' inspection.txt; then exit 1; fi
+          sha256sum f2fs-shrink inspection.txt upstream.txt | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-f2fs-arm64
+          path: result/
+          retention-days: 7
+          if-no-files-found: error
