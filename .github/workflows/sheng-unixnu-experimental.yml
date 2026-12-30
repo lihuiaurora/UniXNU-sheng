@@ -216,11 +216,15 @@ jobs:
           done
           "$LLVM_PREFIX/bin/llvm-objcopy" --version
           driver_bin=/usr/local/opt/llvm/bin
-          if [[ ! -x "$driver_bin/llvm-objcopy" ]]; then
-            mkdir -p "$driver_bin"
-            ln -s "$LLVM_PREFIX/bin/llvm-objcopy" "$driver_bin/llvm-objcopy"
-          fi
-          "$driver_bin/llvm-objcopy" --version
+          mkdir -p "$driver_bin"
+          for tool in llvm-objcopy llvm-nm; do
+            if [[ ! -x "$driver_bin/$tool" ]]; then
+              ln -s "$LLVM_PREFIX/bin/$tool" "$driver_bin/$tool"
+            fi
+            "$driver_bin/$tool" --version
+          done
+          printf 'int sheng_nm_probe(void) { return 0; }\n' | xcrun clang -target arm64e-apple-ios17.0 -x c -c - -o "$RUNNER_TEMP/nm-probe.o"
+          "$driver_bin/llvm-nm" -g --defined-only "$RUNNER_TEMP/nm-probe.o" | grep -F sheng_nm_probe
           mkdir -p "$RUNNER_TEMP/metal-tools"
           ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$RUNNER_TEMP/metal-tools/llvm-objcopy"
           echo "$RUNNER_TEMP/metal-tools" >> "$GITHUB_PATH"
